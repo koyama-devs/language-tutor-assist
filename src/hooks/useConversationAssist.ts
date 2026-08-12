@@ -164,7 +164,7 @@ export function useConversationAssist(learningLanguage: LearningLanguage) {
               gotAny = true;
               setSuggestions((prev) => {
                 if (prev.some((p) => p.english === s.english)) return prev;
-                return [...prev, s].slice(0, 3);
+                return [...prev, s].slice(0, 1);
               });
             },
           });

@@ -33,15 +33,13 @@ export function hasLatinLetters(text: string): boolean {
 }
 
 /**
- * Decide reply language from transcript text (+ optional UI preference).
- * Preference "en"/"ja" wins; "auto" uses script heuristics.
+ * Decide reply language primarily from what the teacher actually said.
+ * Preference is only a tie-breaker when the transcript script is ambiguous.
  */
 export function detectReplyLanguage(
   text: string,
   preference: "en" | "ja" | "auto" = "auto",
 ): "en" | "ja" | "vi" {
-  if (preference === "en" || preference === "ja") return preference;
-
   const t = text.trim();
   const latin = (t.match(/[A-Za-zÀ-ỹ]/g) ?? []).length;
   const japanese = (t.match(/[\u3040-\u30ff\u4e00-\u9faf]/g) ?? []).length;
@@ -49,14 +47,42 @@ export function detectReplyLanguage(
     /[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]/gi,
   ) ?? []).length;
 
-  // Strong Japanese script → Japanese
-  if (japanese >= 8 && japanese >= latin) return "ja";
-  // Vietnamese diacritics dominate → Vietnamese
+  // Strong teacher-script signals always win (do not force UI preference over JP/EN speech)
+  if (japanese >= 3 && japanese >= Math.max(2, Math.floor(latin * 0.4))) return "ja";
   if (vietnameseMarks >= 6 && vietnameseMarks * 2 >= latin) return "vi";
-  // Default / Latin-heavy → English (most lessons)
+  if (latin >= 6 && latin > japanese * 2) return "en";
+
+  if (preference === "en" || preference === "ja") return preference;
+
+  if (japanese > 0 && japanese >= latin) return "ja";
   if (latin >= 3) return "en";
-  if (japanese > 0 && latin === 0) return "ja";
+  if (japanese > 0) return "ja";
   return "en";
+}
+
+/** True when reply text is clearly in the expected target language. */
+export function matchesReplyLanguage(
+  text: string,
+  replyLang: "en" | "ja" | "vi",
+): boolean {
+  const t = text.trim();
+  if (!t) return false;
+  const latin = (t.match(/[A-Za-z]/g) ?? []).length;
+  const japanese = (t.match(/[\u3040-\u30ff\u4e00-\u9faf]/g) ?? []).length;
+  const vietnameseMarks = (t.match(
+    /[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]/gi,
+  ) ?? []).length;
+
+  if (replyLang === "ja") {
+    return japanese >= 8 && japanese >= latin;
+  }
+  if (replyLang === "en") {
+    return latin >= 20 && latin >= japanese * 3;
+  }
+  if (replyLang === "vi") {
+    return vietnameseMarks >= 4 || (latin >= 12 && japanese < 4);
+  }
+  return true;
 }
 
 /** Drop obvious wrong-language / garbage transcripts for the selected learning language. */

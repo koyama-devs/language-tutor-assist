@@ -10,11 +10,11 @@ import { useEffect, useMemo, useRef, useState } from "react";
 type AppMode = "tutor" | "voice";
 
 const TONE_LABEL: Record<string, string> = {
-  natural: "Tự nhiên (đoạn dài)",
-  developed: "IELTS đầy đủ",
-  formal: "Trang trọng / Band cao hơn",
-  polite: "Trang trọng",
-  short: "Ngắn",
+  natural: "Gợi ý trả lời",
+  developed: "Gợi ý trả lời",
+  formal: "Gợi ý trả lời",
+  polite: "Gợi ý trả lời",
+  short: "Gợi ý trả lời",
 };
 
 export default function HomePage() {
@@ -305,8 +305,8 @@ export default function HomePage() {
                     <h2>Gợi ý trả lời</h2>
                     <p>
                       {isFrozen
-                        ? "Đang giữ toàn bộ — đọc xong thì Bỏ giữ để nghe tiếp"
-                        : "Bấm Giữ để khóa cả bộ gợi ý và tạm dừng nghe"}
+                        ? "Đang giữ gợi ý — đọc xong thì Bỏ giữ để nghe tiếp"
+                        : "Một gợi ý chất lượng, đúng ngôn ngữ thầy đang nói"}
                     </p>
                   </div>
                   {isFrozen ? (
@@ -352,7 +352,7 @@ export default function HomePage() {
                 <p className="hint">
                   {isFrozen
                     ? "Đang tạm dừng nghe thầy và không tạo gợi ý mới."
-                    : "Giữ = khóa cả 3 gợi ý + dừng nghe. Bỏ giữ = nghe tiếp và tạo gợi ý mới."}
+                    : "Giữ = khóa gợi ý + dừng nghe. Bỏ giữ = nghe tiếp và tạo gợi ý mới."}
                 </p>
               </div>
             </article>

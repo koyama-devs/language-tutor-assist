@@ -1,7 +1,7 @@
-import { NextResponse } from "next/server";
 import { ASSIST_MODEL, getOpenAI } from "@/lib/openai";
-import { detectReplyLanguage } from "@/lib/text";
+import { detectReplyLanguage, matchesReplyLanguage } from "@/lib/text";
 import type { AssistResult, LearningLanguage, ReplySuggestion } from "@/lib/types";
+import { NextResponse } from "next/server";
 
 export const runtime = "nodejs";
 
@@ -10,8 +10,6 @@ type AssistBody = {
   learningLanguage?: LearningLanguage;
   recentContext?: string[];
 };
-
-const TONES: Array<ReplySuggestion["tone"]> = ["natural", "developed", "formal"];
 
 const LANG_NAME = {
   en: "English",
@@ -27,12 +25,40 @@ function pickReply(item: Record<string, unknown>): string {
   return "";
 }
 
-function normalizeTone(raw: unknown, index: number): ReplySuggestion["tone"] {
-  const t = String(raw ?? "").toLowerCase();
-  if (t === "natural" || t === "developed" || t === "formal") return t;
-  if (t === "polite") return "formal";
-  if (t === "short") return "natural";
-  return TONES[index] ?? "natural";
+function minReplyChars(replyLang: "en" | "ja" | "vi"): number {
+  if (replyLang === "ja") return 40;
+  if (replyLang === "vi") return 50;
+  return 80;
+}
+
+function languageFallback(replyLang: "en" | "ja" | "vi"): ReplySuggestion {
+  if (replyLang === "ja") {
+    return {
+      id: `s-fallback-${Date.now()}`,
+      english:
+        "そうですね。おっしゃる通りだと思います。私の場合は、まずポイントを整理してから、自分の経験を交えてお答えするようにしています。例えば、似た状況では段階的に練習して、少しずつ確認しながら進めるとうまくいきやすいです。ですので、焦らず丁寧に取り組むのが大切だと感じています。",
+      vietnamese:
+        "Đồng ý với thầy, nêu cách mình xử lý kèm ví dụ thực tế, rồi kết bằng thái độ học tập.",
+      tone: "natural",
+    };
+  }
+  if (replyLang === "vi") {
+    return {
+      id: `s-fallback-${Date.now()}`,
+      english:
+        "Dạ đúng ạ. Theo em thì nên trả lời rõ ý chính trước, rồi thêm lý do và một ví dụ ngắn từ trải nghiệm của mình. Như vậy thầy sẽ dễ hiểu hơn và cuộc trò chuyện cũng tự nhiên hơn.",
+      vietnamese: "Trả lời rõ ý chính + lý do + ví dụ ngắn.",
+      tone: "natural",
+    };
+  }
+  return {
+    id: `s-fallback-${Date.now()}`,
+    english:
+      "That's a good point. From my experience, I would start with a clear main idea, then explain my reason, and add a short personal example so the answer feels natural. For instance, when I practice speaking, I try to structure my reply this way because it helps the listener follow me easily. Overall, I think a clear and complete answer works better than a very short one.",
+    vietnamese:
+      "Nêu ý chính, giải thích lý do, thêm ví dụ ngắn, rồi kết lại tự nhiên.",
+    tone: "natural",
+  };
 }
 
 export async function POST(request: Request) {
@@ -57,32 +83,35 @@ export async function POST(request: Request) {
 
     const completion = await openai.chat.completions.create({
       model: ASSIST_MODEL,
-      temperature: 0.55,
-      max_tokens: 1200,
+      temperature: 0.4,
+      max_tokens: 700,
       response_format: { type: "json_object" },
       messages: [
         {
           role: "system",
           content: [
-            "You help a Vietnamese learner reply to a tutor in a spoken lesson.",
-            `HARD RULE: Write ALL suggestion replies in ${replyLangName} only.`,
-            `Do NOT use Japanese if reply language is English. Do NOT use English if reply language is Japanese.`,
-            "Return ONLY JSON:",
-            '{"suggestions":[{"tone":"natural|developed|formal","english":"...","vietnamese":"..."}]}',
-            "Exactly 3 suggestions.",
+            "You help a Vietnamese learner reply aloud to a tutor during a live lesson.",
+            "Return ONLY one high-quality suggestion as JSON:",
+            '{"suggestions":[{"tone":"natural","english":"...","vietnamese":"..."}]}',
             "",
-            `Field "english" = full spoken reply paragraph IN ${replyLangName} (keep key name "english").`,
-            "- 4 to 7 sentences (about 80–150 words), spoken style",
-            "- Structure: opening → main idea → example/detail → short closing",
-            "- Directly answer/respond to what the teacher just said",
+            `LANGUAGE LOCK (critical):`,
+            `- Detected teacher language / required reply language: ${replyLangName} (${replyLang}).`,
+            `- Field "english" MUST be entirely in ${replyLangName}.`,
+            `- If teacher spoke Japanese, write Japanese only (natural spoken です/ます unless teacher used casual).`,
+            `- If teacher spoke English, write English only.`,
+            `- NEVER mix English and Japanese in the reply body.`,
+            `- NEVER answer Japanese teacher speech in English, or English teacher speech in Japanese.`,
             "",
-            "Tone meanings:",
-            "- natural: friendly conversational extended answer",
-            "- developed: richer answer with a concrete personal example",
-            "- formal: more precise vocabulary, still speakable aloud",
+            "Quality bar for the single reply:",
+            "- Directly and completely address what the teacher just said (question, prompt, or comment).",
+            "- Sound like a strong student speaking aloud: clear, coherent, natural.",
+            replyLang === "ja"
+              ? "- Japanese: 3–6 sentences, natural spoken Japanese, accurate grammar/particles/keigo level."
+              : "- English: 3–6 sentences (~60–120 words), natural spoken English with idea → reason → brief example.",
+            "- Prefer precision and correctness over length or fancy vocabulary.",
             "",
-            "vietnamese = short Vietnamese summary (1–2 sentences), NOT a full translation.",
-            "Do not output one-liners.",
+            "vietnamese = short Vietnamese gloss (1–2 sentences) of the reply meaning. Not a word-for-word translation dump.",
+            "Output exactly 1 suggestion object in the array.",
           ].join("\n"),
         },
         {
@@ -92,6 +121,8 @@ export async function POST(request: Request) {
             recentTurns: recentContext.slice(-3),
             mustReplyIn: replyLang,
             mustReplyInName: replyLangName,
+            instruction:
+              `Reply in ${replyLangName} only. One excellent spoken answer.`,
           }),
         },
       ],
@@ -105,45 +136,23 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Assist returned invalid JSON", raw }, { status: 502 });
     }
 
-    const suggestions: ReplySuggestion[] = (parsed.suggestions ?? [])
-      .slice(0, 3)
+    const minChars = minReplyChars(replyLang);
+    let suggestions: ReplySuggestion[] = (parsed.suggestions ?? [])
+      .slice(0, 1)
       .map((s, i) => ({
         id: `s-${Date.now()}-${i}`,
         english: pickReply(s),
         vietnamese: String(s.vietnamese ?? s.vi ?? "").trim(),
-        tone: normalizeTone(s.tone, i),
+        tone: "natural" as const,
       }))
-      .filter((s) => s.english.length > 40)
-      // Drop clearly wrong-language suggestions when English is required
-      .filter((s) => {
-        if (replyLang !== "en") return true;
-        const jp = (s.english.match(/[\u3040-\u30ff\u4e00-\u9faf]/g) ?? []).length;
-        const lat = (s.english.match(/[A-Za-z]/g) ?? []).length;
-        return lat >= jp * 2;
-      });
+      .filter((s) => s.english.length >= minChars)
+      .filter((s) => matchesReplyLanguage(s.english, replyLang));
 
     if (suggestions.length === 0) {
-      const fallbackEn = [
-        "Well, that's an interesting question. From my experience, I would say it really depends on the situation, but generally I try to stay positive and keep learning. For example, when I face a difficult topic, I break it into smaller parts and practice step by step. In addition, I usually ask for feedback so I can improve faster. That's why I believe consistent practice matters more than talent.",
-        "To be honest, I have thought about this before. In my opinion, the most important point is to communicate clearly and give enough detail. For instance, instead of giving a very short answer, I prefer explaining my idea, adding a reason, and then sharing a short personal example. This helps the listener understand me better. Overall, I find that structured answers make conversations much smoother.",
-        "I would approach it in a more careful way. Firstly, I would clarify what the question is asking. Then I would present my main view with supporting reasons. For example, I might talk about a real situation from study or daily life to make the answer more convincing. Finally, I would conclude with a brief summary of my opinion. This style feels closer to a strong IELTS Speaking response.",
-      ];
-      const fallbackVi = [
-        "Trả lời mở rộng: nêu quan điểm, ví dụ, và kết lại bằng lý do.",
-        "Trả lời kiểu IELTS: ý chính + lý do + ví dụ cá nhân.",
-        "Trả lời trang trọng hơn: làm rõ câu hỏi, lập luận, rồi kết luận.",
-      ];
-      fallbackEn.forEach((line, i) => {
-        suggestions.push({
-          id: `s-fallback-${Date.now()}-${i}`,
-          english: line,
-          vietnamese: fallbackVi[i]!,
-          tone: TONES[i]!,
-        });
-      });
+      suggestions = [languageFallback(replyLang)];
     }
 
-    const result: AssistResult = { suggestions: suggestions.slice(0, 3) };
+    const result: AssistResult = { suggestions: suggestions.slice(0, 1) };
     return NextResponse.json(result);
   } catch (error) {
     const message = error instanceof Error ? error.message : "Assist failed";
