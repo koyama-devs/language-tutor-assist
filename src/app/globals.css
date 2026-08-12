@@ -275,13 +275,57 @@ button {
   min-height: 0;
 }
 
-.utterance {
-  margin-bottom: 16px;
-  padding-bottom: 14px;
-  border-bottom: 1px dashed rgba(180, 220, 198, 0.12);
+.column-body.transcript-feed {
+  scroll-behavior: smooth;
 }
 
-.utterance:last-child {
+.transcript-continuous {
+  margin: 0;
+  font-size: clamp(1.05rem, 1.5vw, 1.25rem);
+  line-height: 1.65;
+  color: var(--teacher);
+  font-weight: 500;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.transcript-committed {
+  color: var(--teacher);
+}
+
+.transcript-live {
+  color: var(--teacher);
+  opacity: 0.78;
+  font-style: italic;
+}
+
+.transcript-live::after {
+  content: "▋";
+  margin-left: 2px;
+  opacity: 0.55;
+  animation: live-caret 1s steps(1) infinite;
+  font-style: normal;
+}
+
+@keyframes live-caret {
+  50% {
+    opacity: 0;
+  }
+}
+
+.transcript-end {
+  height: 1px;
+  flex-shrink: 0;
+}
+
+.utterance {
+  margin-bottom: 0;
+  padding: 10px 0;
+  border-bottom: 1px solid rgba(180, 220, 198, 0.1);
+}
+
+.utterance:last-of-type,
+.utterance.is-live {
   border-bottom: none;
 }
 
@@ -293,10 +337,28 @@ button {
 }
 
 .utterance .source {
-  font-size: clamp(1.1rem, 1.6vw, 1.35rem);
-  line-height: 1.45;
+  font-size: clamp(1.05rem, 1.5vw, 1.25rem);
+  line-height: 1.5;
   color: var(--teacher);
   font-weight: 500;
+}
+
+.utterance.is-partial .source {
+  opacity: 0.85;
+}
+
+.utterance.is-live .source {
+  color: var(--teacher);
+  opacity: 0.78;
+  font-style: italic;
+}
+
+.utterance.is-live .source::after {
+  content: "▋";
+  margin-left: 2px;
+  opacity: 0.55;
+  animation: live-caret 1s steps(1) infinite;
+  font-style: normal;
 }
 
 .empty {

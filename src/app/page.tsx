@@ -1,11 +1,11 @@
 "use client";
 
-import { useMemo, useState } from "react";
 import { VoiceChatPanel } from "@/components/VoiceChatPanel";
 import { useAudioCapture } from "@/hooks/useAudioCapture";
 import { useConversationAssist } from "@/hooks/useConversationAssist";
 import { useRealtimeTranscription } from "@/hooks/useRealtimeTranscription";
 import type { AudioSource, LearningLanguage, ReplySuggestion } from "@/lib/types";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 type AppMode = "tutor" | "voice";
 
@@ -27,11 +27,12 @@ export default function HomePage() {
   const [preferWhisperFallback, setPreferWhisperFallback] = useState(false);
   /** When set: freeze all suggestions and pause listening/generation. */
   const [frozenSuggestions, setFrozenSuggestions] = useState<ReplySuggestion[] | null>(null);
+  const transcriptBodyRef = useRef<HTMLDivElement>(null);
+  const transcriptEndRef = useRef<HTMLDivElement>(null);
 
   const {
     utterances,
     suggestions,
-    latestTeacher,
     partialText,
     status,
     error,
@@ -74,16 +75,26 @@ export default function HomePage() {
   const listening = realtimeListening || captureListening;
   const usingRealtime = realtimeMode === "realtime" && !preferWhisperFallback;
 
-  const historyWithoutLatest = useMemo(() => {
-    if (!latestTeacher) return utterances;
-    return utterances.filter((u) => u.id !== latestTeacher.id);
-  }, [utterances, latestTeacher]);
-
   const visibleSuggestions = isFrozen ? frozenSuggestions : suggestions;
-
-  const displayTeacherText = partialText || latestTeacher?.sourceText || "";
+  const committedTranscript = useMemo(
+    () =>
+      utterances
+        .map((u) => u.sourceText.trim())
+        .filter(Boolean)
+        .join(" "),
+    [utterances],
+  );
+  const livePartial = partialText.trim();
+  const hasTranscript = Boolean(committedTranscript || livePartial);
   const combinedError = localError || error;
   const levelPct = Math.min(100, Math.round(level * 600));
+
+  useEffect(() => {
+    const end = transcriptEndRef.current;
+    const body = transcriptBodyRef.current;
+    if (!end || !body) return;
+    end.scrollIntoView({ block: "end", behavior: "smooth" });
+  }, [committedTranscript, livePartial]);
 
   const switchMode = (mode: AppMode) => {
     if (running) setRunning(false);
@@ -263,30 +274,26 @@ export default function HomePage() {
                       : "Whisper chunks"}
                 </p>
               </div>
-              <div className="column-body">
-                {displayTeacherText ? (
-                  <div className="utterance">
-                    <div className="source">{displayTeacherText}</div>
-                  </div>
-                ) : (
+              <div className="column-body transcript-feed" ref={transcriptBodyRef}>
+                {!hasTranscript ? (
                   <p className="empty">
                     Bấm &quot;Bắt đầu nghe&quot;. Với Realtime, chữ hiện ngay khi có tiếng nói.
                   </p>
-                )}
-
-                {historyWithoutLatest.length > 0 && (
-                  <div style={{ marginTop: 20, opacity: 0.72 }}>
-                    {historyWithoutLatest
-                      .slice(-4)
-                      .reverse()
-                      .map((u) => (
-                        <div className="utterance" key={u.id}>
-                          <div className="source" style={{ fontSize: "1.05rem" }}>
-                            {u.sourceText}
-                          </div>
-                        </div>
-                      ))}
-                  </div>
+                ) : (
+                  <>
+                    <p className="transcript-continuous">
+                      {committedTranscript ? (
+                        <span className="transcript-committed">{committedTranscript}</span>
+                      ) : null}
+                      {livePartial ? (
+                        <>
+                          {committedTranscript ? " " : null}
+                          <span className="transcript-live">{livePartial}</span>
+                        </>
+                      ) : null}
+                    </p>
+                    <div ref={transcriptEndRef} className="transcript-end" aria-hidden />
+                  </>
                 )}
               </div>
             </article>

@@ -1,12 +1,12 @@
 "use client";
 
-import { useCallback, useRef, useState } from "react";
-import type {
-  LearningLanguage,
-  ReplySuggestion,
-  Utterance,
-} from "@/lib/types";
 import { isNearDuplicate, parseRetryAfterMs, sleep } from "@/lib/text";
+import type {
+    LearningLanguage,
+    ReplySuggestion,
+    Utterance,
+} from "@/lib/types";
+import { useCallback, useRef, useState } from "react";
 
 function uid() {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -104,39 +104,44 @@ export function useConversationAssist(learningLanguage: LearningLanguage) {
 
   const busyRef = useRef(false);
   const pendingBlobRef = useRef<{ blob: Blob; mimeType: string } | null>(null);
-  const pendingTextRef = useRef<string | null>(null);
+  const pendingTextQueueRef = useRef<string[]>([]);
   const lastWhisperAtRef = useRef(0);
   const lastAssistAtRef = useRef(0);
   const lastHeardAtRef = useRef(0);
   const utterancesRef = useRef<Utterance[]>([]);
   utterancesRef.current = utterances;
 
+  /** Commit teacher speech to the transcript feed immediately (Meet-style). */
+  const appendTeacherUtterance = useCallback((text: string): boolean => {
+    const clean = text.trim();
+    if (clean.length < 2) return false;
+
+    const last = utterancesRef.current.at(-1);
+    if (last && isNearDuplicate(last.sourceText, clean)) {
+      return false;
+    }
+
+    const next: Utterance = {
+      id: uid(),
+      role: "teacher",
+      sourceText: clean,
+      translatedText: "",
+      createdAt: Date.now(),
+      partial: false,
+    };
+    const updated = [...utterancesRef.current, next].slice(-40);
+    utterancesRef.current = updated;
+    setUtterances(updated);
+    setPartialText("");
+    return true;
+  }, []);
+
   const runAssist = useCallback(
     async (text: string) => {
       const clean = text.trim();
       if (clean.length < 2) return;
 
-      const last = utterancesRef.current.at(-1);
-      if (last && isNearDuplicate(last.sourceText, clean)) {
-        return;
-      }
-
-      const draftId = uid();
-      setPartialText("");
       setSuggestions([]);
-      setUtterances((prev) =>
-        [
-          ...prev,
-          {
-            id: draftId,
-            role: "teacher" as const,
-            sourceText: clean,
-            translatedText: "",
-            createdAt: Date.now(),
-            partial: true,
-          },
-        ].slice(-12),
-      );
       setStatus("assisting");
 
       const recent = utterancesRef.current
@@ -178,10 +183,6 @@ export function useConversationAssist(learningLanguage: LearningLanguage) {
         }
       }
 
-      setUtterances((prev) =>
-        prev.map((u) => (u.id === draftId ? { ...u, partial: false } : u)),
-      );
-
       if (!gotAny) {
         throw new Error("Không tạo được gợi ý. Thử nói lại câu đó.");
       }
@@ -195,19 +196,19 @@ export function useConversationAssist(learningLanguage: LearningLanguage) {
   const processQueue = useCallback(async () => {
     if (busyRef.current) return;
 
-    const pendingText = pendingTextRef.current;
-    if (pendingText) {
-      pendingTextRef.current = null;
-      pendingBlobRef.current = null;
+    const nextText = pendingTextQueueRef.current.shift();
+    if (nextText) {
       busyRef.current = true;
       try {
-        await runAssist(pendingText);
+        await runAssist(nextText);
       } catch (e) {
         setError(e instanceof Error ? e.message : "Processing failed");
         setStatus("idle");
       } finally {
         busyRef.current = false;
-        if (pendingTextRef.current || pendingBlobRef.current) void processQueue();
+        if (pendingTextQueueRef.current.length > 0 || pendingBlobRef.current) {
+          void processQueue();
+        }
       }
       return;
     }
@@ -258,9 +259,11 @@ export function useConversationAssist(learningLanguage: LearningLanguage) {
       }
 
       if (text) {
-        // Show transcript immediately while suggestions stream in
-        setPartialText(text);
-        await runAssist(text);
+        if (appendTeacherUtterance(text)) {
+          await runAssist(text);
+        } else {
+          setStatus("idle");
+        }
       } else {
         setStatus("idle");
       }
@@ -269,19 +272,24 @@ export function useConversationAssist(learningLanguage: LearningLanguage) {
       setStatus("idle");
     } finally {
       busyRef.current = false;
-      if (pendingTextRef.current || pendingBlobRef.current) void processQueue();
+      if (pendingTextQueueRef.current.length > 0 || pendingBlobRef.current) {
+        void processQueue();
+      }
     }
-  }, [learningLanguage, runAssist]);
+  }, [appendTeacherUtterance, learningLanguage, runAssist]);
 
   const ingestTeacherText = useCallback(
     (text: string) => {
       const clean = text.trim();
       if (clean.length < 2) return;
       lastHeardAtRef.current = Date.now();
-      pendingTextRef.current = clean;
+      setPartialText("");
+      // Keep every final line in the feed; assist runs from a real queue (no overwrite).
+      if (!appendTeacherUtterance(clean)) return;
+      pendingTextQueueRef.current.push(clean);
       void processQueue();
     },
-    [processQueue],
+    [appendTeacherUtterance, processQueue],
   );
 
   const setLivePartial = useCallback((text: string) => {
@@ -304,8 +312,9 @@ export function useConversationAssist(learningLanguage: LearningLanguage) {
 
   const clearSession = useCallback(() => {
     pendingBlobRef.current = null;
-    pendingTextRef.current = null;
+    pendingTextQueueRef.current = [];
     setUtterances([]);
+    utterancesRef.current = [];
     setSuggestions([]);
     setPartialText("");
     setError(null);
