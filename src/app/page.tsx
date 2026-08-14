@@ -31,14 +31,6 @@ type TranscriptTurn = {
   live?: boolean;
 };
 
-const TONE_LABEL: Record<string, string> = {
-  natural: "Gợi ý trả lời",
-  developed: "Gợi ý trả lời",
-  formal: "Gợi ý trả lời",
-  polite: "Gợi ý trả lời",
-  short: "Gợi ý trả lời",
-};
-
 function appendLive(
   turns: TranscriptTurn[],
   role: TranscriptTurn["role"],
@@ -184,8 +176,6 @@ export default function HomePage() {
     error,
     enqueueAudio,
     ingestTeacherText,
-    ingestStudentText,
-    unlockSuggestions,
     setLivePartial,
     noteTeacherLevel,
     clearSession,
@@ -193,37 +183,29 @@ export default function HomePage() {
   } = useConversationAssist(learningLanguage);
 
   const hasVoiceprint = isVoiceprintReady(voiceprint);
-  const tutorActive = appMode === "tutor" && running && hasVoiceprint;
+  const needsVoiceprint = audioSource === "mic";
+  const tutorActive =
+    appMode === "tutor" && running && (!needsVoiceprint || hasVoiceprint);
   const voiceActive = appMode === "voice" && running;
   const useRealtime = tutorActive && !preferWhisperFallback;
   const sharedMic = audioSource === "mic";
   const systemTeacher = audioSource === "system";
 
   const classifyMicUtterance = useCallback(
-    async (text: string, audio16k: Float32Array | undefined, mode: "shared" | "student-only") => {
+    async (text: string, audio16k: Float32Array | undefined) => {
       setHearingPartial("");
       if (!audio16k || !voiceprint) {
-        if (mode === "shared") ingestTeacherText(text);
+        ingestTeacherText(text);
         return;
       }
 
       const { matched, score } = await isEnrolledStudentVoice(audio16k, voiceprint);
       setLastVoiceScore(score);
-
-      if (matched) {
-        ingestStudentText(text);
-        return;
-      }
-
-      if (mode === "student-only") {
-        // Unmatched mic while tab is teacher → treat as echo, drop.
-        setLivePartial("", "you");
-        return;
-      }
-
+      // Student voice: drop. Only teacher goes to transcript + suggestions.
+      if (matched) return;
       ingestTeacherText(text);
     },
-    [ingestStudentText, ingestTeacherText, setLivePartial, voiceprint],
+    [ingestTeacherText, voiceprint],
   );
 
   // Shared mic OR system tab as teacher stream.
@@ -236,17 +218,15 @@ export default function HomePage() {
       if (sharedMic) {
         setHearingPartial(text);
         setLivePartial("", "teacher");
-        setLivePartial("", "you");
         return;
       }
       setLivePartial(text, "teacher");
     },
     onFinal: (text, audio) => {
       if (sharedMic) {
-        void classifyMicUtterance(text, audio, "shared");
+        void classifyMicUtterance(text, audio);
         return;
       }
-      // System/tab audio is always the teacher.
       ingestTeacherText(text);
     },
     onLevel: (value) => {
@@ -257,22 +237,6 @@ export default function HomePage() {
       if (/maximum duration|60 minutes|session expired/i.test(message)) return;
       setLocalError(`Realtime lỗi — chuyển Whisper: ${message}`);
       setPreferWhisperFallback(true);
-    },
-  });
-
-  // Extra mic for student voice-ID when teacher comes from tab/system.
-  const { listening: studentMicListening } = useRealtimeTranscription({
-    enabled: useRealtime && systemTeacher,
-    source: "mic",
-    learningLanguage,
-    captureUtteranceAudio: true,
-    onPartial: (text) => setLivePartial(text, "you"),
-    onFinal: (text, audio) => {
-      void classifyMicUtterance(text, audio, "student-only");
-    },
-    onLevel: setLevel,
-    onError: (message) => {
-      setLocalError(`Mic (nhận diện giọng bạn) lỗi: ${message}`);
     },
   });
 
@@ -290,7 +254,7 @@ export default function HomePage() {
     },
   });
 
-  const listening = primaryListening || captureListening || studentMicListening;
+  const listening = primaryListening || captureListening;
   const usingRealtime = realtimeMode === "realtime" && !preferWhisperFallback;
 
   const visibleSuggestions = suggestions;
@@ -376,7 +340,7 @@ export default function HomePage() {
                 onChange={(e) => setAudioSource(e.target.value as AudioSource)}
               >
                 <option value="mic">Mic chung (nhận diện giọng)</option>
-                <option value="system">Tab/System thầy + mic bạn</option>
+                <option value="system">Tab/System thầy</option>
               </select>
             </div>
           ) : null}
@@ -385,13 +349,13 @@ export default function HomePage() {
             type="button"
             className="btn btn-primary"
             data-active={running ? "true" : "false"}
-            disabled={appMode === "tutor" && !hasVoiceprint && !running}
+            disabled={appMode === "tutor" && needsVoiceprint && !hasVoiceprint && !running}
             onClick={() => {
               setLocalError(null);
               setError(null);
               if (!running) {
-                if (appMode === "tutor" && !hasVoiceprint) {
-                  setLocalError("Hãy train giọng của bạn trước khi bắt đầu nghe.");
+                if (appMode === "tutor" && needsVoiceprint && !hasVoiceprint) {
+                  setLocalError("Mic chung: hãy train giọng để app bỏ qua tiếng bạn, chỉ ghi thầy.");
                   return;
                 }
                 setPreferWhisperFallback(false);
@@ -486,18 +450,18 @@ export default function HomePage() {
           <div className="status-row">
             <span className="pill">
               <span className="dot" data-off={!listening} />
-              {!hasVoiceprint
+              {!hasVoiceprint && needsVoiceprint
                 ? "Chưa train giọng"
                 : running && listening
                   ? usingRealtime
-                    ? "Đang nghe + nhận diện giọng…"
+                    ? "Đang nghe thầy…"
                     : "Whisper fallback…"
                   : "Chưa nghe"}
             </span>
             <span>
               Trạng thái:{" "}
               {suggestionLocked
-                ? "đang giữ gợi ý — chờ bạn trả lời"
+                ? "đang giữ gợi ý — chờ thầy nói tiếp"
                 : status === "listening"
                   ? "đang nghe"
                   : status === "transcribing"
@@ -524,15 +488,14 @@ export default function HomePage() {
                 <h2>Hội thoại</h2>
                 <p>
                   {audioSource === "mic"
-                    ? "Mic chung: giọng bạn → Bạn · giọng khác → Thầy"
-                    : "Tab = Thầy · Mic khớp voiceprint = Bạn"}
+                    ? "Mic chung: chỉ ghi giọng thầy (giọng bạn bị bỏ qua)"
+                    : "Chỉ nghe tab/system của thầy — không ghi giọng bạn"}
                 </p>
               </div>
               <div className="column-body transcript-feed" ref={transcriptBodyRef}>
                 {!hasTranscript ? (
                   <p className="empty">
-                    Train giọng xong rồi bấm &quot;Bắt đầu nghe&quot;. App sẽ tự gắn nhãn Thầy/Bạn
-                    theo giọng nói.
+                    Train giọng (nếu dùng mic chung) rồi bấm &quot;Bắt đầu nghe&quot;. Chỉ transcript thầy.
                   </p>
                 ) : (
                   <>
@@ -574,20 +537,10 @@ export default function HomePage() {
                     <h2>Gợi ý trả lời</h2>
                     <p>
                       {suggestionLocked
-                        ? "Đang giữ — đọc và trả lời xong mới đổi gợi ý"
-                        : "Caption kiểu Meet; gợi ý ngắn, cập nhật theo cả lượt thầy"}
+                        ? "Đang giữ — thầy nói câu tiếp theo sẽ đổi gợi ý"
+                        : "Gợi ý ngắn: trả lời + 1 câu hỏi lại"}
                     </p>
                   </div>
-                  {suggestionLocked ? (
-                    <button
-                      type="button"
-                      className="btn-tiny btn-keep"
-                      onClick={unlockSuggestions}
-                      title="Nếu app không nhận ra bạn đã nói"
-                    >
-                      Đã trả lời
-                    </button>
-                  ) : null}
                 </div>
               </div>
               <div className={`column-body${suggestionLocked ? " is-frozen" : ""}`}>
@@ -595,7 +548,7 @@ export default function HomePage() {
                   <p className="empty">
                     {status === "assisting" || status === "transcribing"
                       ? "Đang xử lý…"
-                      : "Gợi ý sẽ hiện ngay và cập nhật theo cả đoạn thầy đang nói."}
+                      : "Khi thầy nói xong, gợi ý sẽ hiện ở đây."}
                   </p>
                 ) : (
                   visibleSuggestions.map((s) => (
@@ -606,18 +559,31 @@ export default function HomePage() {
                       <div className="suggestion-card-top">
                         <span className="tone">
                           {suggestionLocked ? "Đang giữ · " : ""}
-                          {TONE_LABEL[s.tone] ?? s.tone}
+                          Trả lời
                         </span>
                       </div>
                       <div className="en">{s.english}</div>
+                      {s.followup ? (
+                        <div className="followup">
+                          <span className="followup-label">Hỏi lại</span>
+                          {s.followup}
+                        </div>
+                      ) : null}
                       {s.vietnamese ? <div className="vi">{s.vietnamese}</div> : null}
+                      {s.keywords && s.keywords.length > 0 ? (
+                        <div className="keywords">
+                          {s.keywords.map((k) => (
+                            <span key={k} className="keyword-chip">
+                              {k}
+                            </span>
+                          ))}
+                        </div>
+                      ) : null}
                     </div>
                   ))
                 )}
                 <p className="hint">
-                  {suggestionLocked
-                    ? "Thầy nói thêm vẫn ghi transcript, nhưng gợi ý giữ nguyên đến khi bạn trả lời (hoặc bấm Đã trả lời)."
-                    : "Mỗi câu thầy nói thêm → gợi ý refresh theo toàn bộ lượt. Khóa khi thầy ngừng; mở lại khi bạn trả lời."}
+                  Chỉ nghe thầy. Gợi ý giữ nguyên đến câu thầy tiếp theo — không cần bấm gì.
                 </p>
               </div>
             </article>

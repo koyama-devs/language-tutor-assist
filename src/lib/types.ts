@@ -14,6 +14,8 @@ export type Utterance = {
 export type ReplySuggestion = {
   id: string;
   english: string;
+  followup?: string;
+  keywords?: string[];
   vietnamese: string;
   tone: "natural" | "developed" | "formal" | "polite" | "short";
 };

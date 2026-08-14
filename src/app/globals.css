@@ -595,10 +595,38 @@ button {
   white-space: pre-wrap;
 }
 
-.suggestion-card .vi {
-  margin-top: 8px;
+.suggestion-card .followup {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--panel-border);
+  font-size: clamp(0.98rem, 1.2vw, 1.12rem);
+  line-height: 1.5;
+  color: var(--text);
+}
+
+.suggestion-card .followup-label {
+  display: block;
+  font-size: 0.68rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
   color: var(--muted);
-  font-size: 0.92rem;
+  margin-bottom: 4px;
+}
+
+.suggestion-card .keywords {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.keyword-chip {
+  font-size: 0.78rem;
+  padding: 4px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--panel-border);
+  color: var(--muted);
+  background: rgba(255, 255, 255, 0.04);
 }
 
 .btn-tiny {

@@ -25,38 +25,48 @@ function pickReply(item: Record<string, unknown>): string {
   return "";
 }
 
+function pickKeywords(item: Record<string, unknown>): string[] {
+  const raw = item.keywords ?? item.keys;
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .map((k) => String(k ?? "").trim())
+    .filter(Boolean)
+    .slice(0, 6);
+}
+
 function minReplyChars(replyLang: "en" | "ja" | "vi"): number {
-  if (replyLang === "ja") return 12;
-  if (replyLang === "vi") return 18;
-  return 24;
+  if (replyLang === "ja") return 8;
+  if (replyLang === "vi") return 10;
+  return 12;
 }
 
 function languageFallback(replyLang: "en" | "ja" | "vi"): ReplySuggestion {
   if (replyLang === "ja") {
     return {
       id: `s-fallback-${Date.now()}`,
-      english:
-        "そうですね。おっしゃる通りだと思います。私の場合は、まずポイントを整理してから、自分の経験を交えてお答えするようにしています。例えば、似た状況では段階的に練習して、少しずつ確認しながら進めるとうまくいきやすいです。ですので、焦らず丁寧に取り組むのが大切だと感じています。",
-      vietnamese:
-        "Đồng ý với thầy, nêu cách mình xử lý kèm ví dụ thực tế, rồi kết bằng thái độ học tập.",
+      english: "そうですね。私もそう思います。",
+      followup: "先生はどうお考えですか。",
+      keywords: ["経験", "理由", "例"],
+      vietnamese: "Đồng ý ngắn, rồi hỏi lại ý thầy.",
       tone: "natural",
     };
   }
   if (replyLang === "vi") {
     return {
       id: `s-fallback-${Date.now()}`,
-      english:
-        "Dạ đúng ạ. Theo em thì nên trả lời rõ ý chính trước, rồi thêm lý do và một ví dụ ngắn từ trải nghiệm của mình. Như vậy thầy sẽ dễ hiểu hơn và cuộc trò chuyện cũng tự nhiên hơn.",
-      vietnamese: "Trả lời rõ ý chính + lý do + ví dụ ngắn.",
+      english: "Dạ đúng ạ, em cũng nghĩ vậy.",
+      followup: "Thầy nghĩ bước tiếp theo nên làm gì ạ?",
+      keywords: ["lý do", "ví dụ", "kinh nghiệm"],
+      vietnamese: "Đồng ý ngắn rồi hỏi tiếp.",
       tone: "natural",
     };
   }
   return {
     id: `s-fallback-${Date.now()}`,
-    english:
-      "That's a good point. From my experience, I would start with a clear main idea, then explain my reason, and add a short personal example so the answer feels natural. For instance, when I practice speaking, I try to structure my reply this way because it helps the listener follow me easily. Overall, I think a clear and complete answer works better than a very short one.",
-    vietnamese:
-      "Nêu ý chính, giải thích lý do, thêm ví dụ ngắn, rồi kết lại tự nhiên.",
+    english: "Yes, I think so too.",
+    followup: "What would you recommend I try next?",
+    keywords: ["reason", "example", "experience"],
+    vietnamese: "Đồng ý ngắn, rồi hỏi gợi ý tiếp theo.",
     tone: "natural",
   };
 }
@@ -83,26 +93,24 @@ export async function POST(request: Request) {
 
     const completion = await openai.chat.completions.create({
       model: ASSIST_MODEL,
-      temperature: 0.25,
-      max_tokens: 280,
+      temperature: 0.2,
+      max_tokens: 220,
       response_format: { type: "json_object" },
       messages: [
         {
           role: "system",
           content: [
-            "Live lesson copilot for a Vietnamese student. Be fast and precise.",
-            "Return ONLY JSON: {\"suggestions\":[{\"tone\":\"natural\",\"english\":\"...\",\"vietnamese\":\"...\"}]}",
+            "Fast live-lesson copilot for a Vietnamese student. Be brief.",
+            "Return ONLY JSON:",
+            '{"suggestions":[{"tone":"natural","english":"...","followup":"...","keywords":["..."],"vietnamese":"..."}]}',
             "",
-            `Reply language MUST be ${replyLangName} in field "english". Never mix languages.`,
+            `Field "english" and "followup" MUST be entirely in ${replyLangName}.`,
             "",
-            "Accuracy rules:",
-            "- Answer the teacher's actual question / prompt. Do not invent a generic essay.",
-            "- If they asked a yes/no or choice, answer that first, then 1 short reason.",
-            "- If they made a comment, react briefly then add one relevant point.",
-            "- Use the FULL teacher turn, not only the last sentence.",
-            "- Spoken student English/Japanese: 1–3 short sentences. No filler, no lecture.",
-            "",
-            "vietnamese = 1 short Vietnamese gloss of the reply (meaning only).",
+            "english = answer the teacher's main question/comment. 1 short spoken sentence (2 max). No essay.",
+            "followup = exactly ONE follow-up question to continue the conversation.",
+            "keywords = 3–5 useful words/phrases to expand the topic (same language as the reply).",
+            "vietnamese = 1 short Vietnamese gloss of english + followup.",
+            "Use the FULL teacher turn, not only the last sentence.",
             "Exactly 1 suggestion.",
           ].join("\n"),
         },
@@ -112,7 +120,6 @@ export async function POST(request: Request) {
             teacherJustSaid: teacherText,
             recentTurns: recentContext.slice(-4),
             mustReplyIn: replyLangName,
-            instruction: `One accurate spoken reply in ${replyLangName} to the full teacher turn.`,
           }),
         },
       ],
@@ -132,6 +139,8 @@ export async function POST(request: Request) {
       .map((s, i) => ({
         id: `s-${Date.now()}-${i}`,
         english: pickReply(s),
+        followup: String(s.followup ?? s.question ?? "").trim(),
+        keywords: pickKeywords(s),
         vietnamese: String(s.vietnamese ?? s.vi ?? "").trim(),
         tone: "natural" as const,
       }))

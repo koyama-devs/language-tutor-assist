@@ -426,40 +426,23 @@ export function useConversationAssist(learningLanguage: LearningLanguage) {
       lastHeardAtRef.current = Date.now();
       lastTeacherVoiceAtRef.current = Date.now();
       setTeacherPartial("");
+
+      // New teacher sentence after a held suggestion → start a fresh turn.
+      if (suggestionLockedRef.current) {
+        resetTeacherTurn();
+        setLocked(false);
+      }
+
       if (!appendTeacherUtterance(clean)) return;
-      if (suggestionLockedRef.current) return;
       addToTeacherTurn(clean);
     },
-    [addToTeacherTurn, appendTeacherUtterance],
+    [addToTeacherTurn, appendTeacherUtterance, resetTeacherTurn, setLocked],
   );
 
-  const ingestStudentText = useCallback(
-    (text: string) => {
-      const clean = text.trim();
-      if (clean.length < 2) return;
-
-      if (Date.now() - lastTeacherVoiceAtRef.current < 700) {
-        setStudentPartial("");
-        return;
-      }
-
-      const recentTeacher = utterancesRef.current
-        .filter((u) => u.role === "teacher")
-        .slice(-3);
-      if (recentTeacher.some((u) => isNearDuplicate(u.sourceText, clean))) {
-        setStudentPartial("");
-        return;
-      }
-
-      lastHeardAtRef.current = Date.now();
-      setStudentPartial("");
-      if (!appendUtterance(clean, "you")) return;
-      resetTeacherTurn();
-      setLocked(false);
-      setStatus("idle");
-    },
-    [appendUtterance, resetTeacherTurn, setLocked],
-  );
+  const ingestStudentText = useCallback((_text: string) => {
+    // Student speech is ignored — only the teacher is transcribed.
+    setStudentPartial("");
+  }, []);
 
   const unlockSuggestions = useCallback(() => {
     resetTeacherTurn();
@@ -469,21 +452,14 @@ export function useConversationAssist(learningLanguage: LearningLanguage) {
   const setLivePartial = useCallback(
     (text: string, role: "teacher" | "you" = "teacher") => {
       if (role === "you") {
-        if (Date.now() - lastTeacherVoiceAtRef.current < 500) {
-          setStudentPartial("");
-          return;
-        }
-        setStudentPartial(text);
-      } else {
-        setTeacherPartial(text);
-        if (text) {
-          lastTeacherVoiceAtRef.current = Date.now();
-          // Teacher still talking → push lock further out (assist already continuous).
-          if (!suggestionLockedRef.current) scheduleLockAfterIdle();
-        }
+        setStudentPartial("");
+        return;
       }
+      setTeacherPartial(text);
       if (text) {
+        lastTeacherVoiceAtRef.current = Date.now();
         lastHeardAtRef.current = Date.now();
+        if (!suggestionLockedRef.current) scheduleLockAfterIdle();
         setStatus((s) =>
           s === "assisting" || s === "waiting" || s === "transcribing" ? s : "listening",
         );
