@@ -1,20 +1,28 @@
 "use client";
 
-import { isNearDuplicate, parseRetryAfterMs, sleep } from "@/lib/text";
+import { isNearDuplicate, isShortFiller, parseRetryAfterMs, sanitizeCaption, sleep, stitchTranscript } from "@/lib/text";
 import type {
     LearningLanguage,
     ReplySuggestion,
     Utterance,
 } from "@/lib/types";
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 function uid() {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
-const MAX_RETRIES = 2;
-const WHISPER_MIN_GAP_MS = 600;
-const ASSIST_MIN_GAP_MS = 100;
+function normalizeLastToken(text: string): string {
+  const parts = text.trim().split(/\s+/);
+  return (parts.at(-1) ?? "").toLowerCase();
+}
+
+const MAX_RETRIES = 1;
+const WHISPER_MIN_GAP_MS = 400;
+const ASSIST_MIN_GAP_MS = 0;
+/** After teacher goes quiet, freeze the latest (full-turn) suggestion for reading. */
+const TEACHER_TURN_LOCK_MS = 1600;
+const MERGE_WINDOW_MS = 4500;
 
 async function streamAssist(params: {
   teacherText: string;
@@ -44,7 +52,6 @@ async function streamAssist(params: {
     throw new Error(body.error ?? "Assist failed");
   }
 
-  // Non-stream JSON fallback (shouldn't happen)
   const ctype = assistRes.headers.get("content-type") ?? "";
   if (ctype.includes("application/json")) {
     const body = (await assistRes.json()) as { suggestions?: ReplySuggestion[]; error?: string };
@@ -96,128 +103,272 @@ async function streamAssist(params: {
 export function useConversationAssist(learningLanguage: LearningLanguage) {
   const [utterances, setUtterances] = useState<Utterance[]>([]);
   const [suggestions, setSuggestions] = useState<ReplySuggestion[]>([]);
-  const [partialText, setPartialText] = useState("");
+  const [teacherPartial, setTeacherPartial] = useState("");
+  const [studentPartial, setStudentPartial] = useState("");
+  /** After teacher pause, keep the latest full-turn suggestion until the student replies. */
+  const [suggestionLocked, setSuggestionLocked] = useState(false);
   const [status, setStatus] = useState<
     "idle" | "listening" | "transcribing" | "assisting" | "waiting"
   >("idle");
   const [error, setError] = useState<string | null>(null);
 
-  const busyRef = useRef(false);
+  const whisperBusyRef = useRef(false);
+  const assistBusyRef = useRef(false);
   const pendingBlobRef = useRef<{ blob: Blob; mimeType: string } | null>(null);
-  const pendingTextQueueRef = useRef<string[]>([]);
+  /** Latest full-turn text waiting for assist (coalesce while a request is in flight). */
+  const pendingAssistTextRef = useRef<string | null>(null);
+  const assistGenRef = useRef(0);
   const lastWhisperAtRef = useRef(0);
   const lastAssistAtRef = useRef(0);
   const lastHeardAtRef = useRef(0);
+  const lastTeacherVoiceAtRef = useRef(0);
+  const suggestionLockedRef = useRef(false);
+  /** Sentences in the current teacher turn — assist always uses the joined whole. */
+  const teacherTurnPartsRef = useRef<string[]>([]);
+  const lockTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const utterancesRef = useRef<Utterance[]>([]);
   utterancesRef.current = utterances;
 
-  /** Commit teacher speech to the transcript feed immediately (Meet-style). */
-  const appendTeacherUtterance = useCallback((text: string): boolean => {
-    const clean = text.trim();
+  const setLocked = useCallback((locked: boolean) => {
+    suggestionLockedRef.current = locked;
+    setSuggestionLocked(locked);
+  }, []);
+
+  const clearLockTimer = useCallback(() => {
+    if (lockTimerRef.current) {
+      clearTimeout(lockTimerRef.current);
+      lockTimerRef.current = null;
+    }
+  }, []);
+
+  const resetTeacherTurn = useCallback(() => {
+    clearLockTimer();
+    teacherTurnPartsRef.current = [];
+    pendingAssistTextRef.current = null;
+    assistGenRef.current += 1;
+  }, [clearLockTimer]);
+
+  useEffect(() => {
+    return () => {
+      if (lockTimerRef.current) clearTimeout(lockTimerRef.current);
+    };
+  }, []);
+
+  const appendUtterance = useCallback((text: string, role: "teacher" | "you"): boolean => {
+    const clean = sanitizeCaption(text);
     if (clean.length < 2) return false;
 
+    const lastSameRole = [...utterancesRef.current].reverse().find((u) => u.role === role);
+    if (lastSameRole && isShortFiller(clean)) {
+      const lastIsFiller = isShortFiller(lastSameRole.sourceText);
+      const lastEndsSame = normalizeLastToken(lastSameRole.sourceText) === normalizeLastToken(clean);
+      if ((lastIsFiller || lastEndsSame) && Date.now() - lastSameRole.createdAt < 20000) {
+        return false;
+      }
+    }
+
     const last = utterancesRef.current.at(-1);
-    if (last && isNearDuplicate(last.sourceText, clean)) {
-      return false;
+    if (last && last.role === role && Date.now() - last.createdAt < MERGE_WINDOW_MS) {
+      if (isShortFiller(clean)) return false;
+      const merged = stitchTranscript(last.sourceText, clean);
+      if (merged !== last.sourceText) {
+        const updated = utterancesRef.current.map((u) =>
+          u.id === last.id ? { ...u, sourceText: merged, createdAt: Date.now() } : u,
+        );
+        utterancesRef.current = updated;
+        setUtterances(updated);
+        if (role === "teacher") setTeacherPartial("");
+        else setStudentPartial("");
+        return true;
+      }
+      if (isNearDuplicate(last.sourceText, clean)) return false;
     }
 
     const next: Utterance = {
       id: uid(),
-      role: "teacher",
+      role,
       sourceText: clean,
       translatedText: "",
       createdAt: Date.now(),
       partial: false,
     };
-    const updated = [...utterancesRef.current, next].slice(-40);
+    const updated = [...utterancesRef.current, next].slice(-120);
     utterancesRef.current = updated;
     setUtterances(updated);
-    setPartialText("");
+    if (role === "teacher") setTeacherPartial("");
+    else setStudentPartial("");
     return true;
   }, []);
 
-  const runAssist = useCallback(
-    async (text: string) => {
-      const clean = text.trim();
-      if (clean.length < 2) return;
+  const appendTeacherUtterance = useCallback(
+    (text: string): boolean => appendUtterance(text, "teacher"),
+    [appendUtterance],
+  );
 
-      setSuggestions([]);
-      setStatus("assisting");
+  const noteTeacherLevel = useCallback((level: number) => {
+    if (level > 0.025) lastTeacherVoiceAtRef.current = Date.now();
+  }, []);
 
-      const recent = utterancesRef.current
-        .slice(-4)
-        .map((u) => `${u.role}: ${u.sourceText}`);
+  const currentTeacherTurnText = useCallback(() => {
+    return teacherTurnPartsRef.current.join(" ").replace(/\s+/g, " ").trim();
+  }, []);
 
-      let gotAny = false;
+  const scheduleLockAfterIdle = useCallback(() => {
+    if (suggestionLockedRef.current) return;
+    clearLockTimer();
+    lockTimerRef.current = setTimeout(() => {
+      lockTimerRef.current = null;
+      if (suggestionLockedRef.current) return;
+      if (teacherTurnPartsRef.current.length === 0) return;
+      // Freeze whatever suggestion we have after the full turn settles.
+      if (assistBusyRef.current || pendingAssistTextRef.current) {
+        // Still updating — retry lock soon after the latest full-turn assist lands.
+        lockTimerRef.current = setTimeout(() => {
+          lockTimerRef.current = null;
+          scheduleLockAfterIdle();
+        }, 400);
+        return;
+      }
+      setLocked(true);
+      setStatus("idle");
+    }, TEACHER_TURN_LOCK_MS);
+  }, [clearLockTimer, setLocked]);
 
-      for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
-        const wait = ASSIST_MIN_GAP_MS - (Date.now() - lastAssistAtRef.current);
-        if (wait > 0) await sleep(wait);
-        lastAssistAtRef.current = Date.now();
+  const runAssistLoop = useCallback(async () => {
+    if (assistBusyRef.current) return;
+    if (suggestionLockedRef.current) {
+      pendingAssistTextRef.current = null;
+      return;
+    }
+
+    assistBusyRef.current = true;
+
+    try {
+      while (!suggestionLockedRef.current) {
+        const text = (pendingAssistTextRef.current ?? "").trim();
+        pendingAssistTextRef.current = null;
+        if (text.length < 2) break;
+
+        const gen = ++assistGenRef.current;
+        setStatus("assisting");
+
+        const recent = utterancesRef.current
+          .slice(-6)
+          .map((u) => `${u.role}: ${u.sourceText}`);
+
+        let gotAny = false;
+        let nextSuggestion: ReplySuggestion | null = null;
 
         try {
-          await streamAssist({
-            teacherText: clean,
-            learningLanguage,
-            recentContext: recent,
-            onSuggestion: (s) => {
-              gotAny = true;
-              setSuggestions((prev) => {
-                if (prev.some((p) => p.english === s.english)) return prev;
-                return [...prev, s].slice(0, 1);
+          for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+            if (gen !== assistGenRef.current || suggestionLockedRef.current) break;
+
+            const wait = ASSIST_MIN_GAP_MS - (Date.now() - lastAssistAtRef.current);
+            if (wait > 0) await sleep(wait);
+            lastAssistAtRef.current = Date.now();
+
+            try {
+              await streamAssist({
+                teacherText: text,
+                learningLanguage,
+                recentContext: recent,
+                onSuggestion: (s) => {
+                  gotAny = true;
+                  nextSuggestion = s;
+                },
               });
-            },
-          });
-          break;
-        } catch (e) {
-          const statusCode = (e as Error & { status?: number }).status;
-          const msg = e instanceof Error ? e.message : "Assist failed";
-          if (statusCode === 429 || /429|rate limit/i.test(msg)) {
-            const retryMs = parseRetryAfterMs(msg) ?? 2500;
-            setError(`Rate limit — chờ ${Math.ceil(retryMs / 1000)}s`);
-            setStatus("waiting");
-            await sleep(retryMs);
-            continue;
+              break;
+            } catch (e) {
+              const statusCode = (e as Error & { status?: number }).status;
+              const msg = e instanceof Error ? e.message : "Assist failed";
+              if (statusCode === 429 || /429|rate limit/i.test(msg)) {
+                const retryMs = parseRetryAfterMs(msg) ?? 2500;
+                setError(`Rate limit — chờ ${Math.ceil(retryMs / 1000)}s`);
+                setStatus("waiting");
+                await sleep(retryMs);
+                continue;
+              }
+              throw e;
+            }
           }
-          throw e;
+
+          // Only apply if this is still the latest requested generation.
+          if (
+            gen === assistGenRef.current &&
+            !suggestionLockedRef.current &&
+            gotAny &&
+            nextSuggestion
+          ) {
+            setSuggestions([nextSuggestion]);
+            setError(null);
+          } else if (
+            gen === assistGenRef.current &&
+            !suggestionLockedRef.current &&
+            !gotAny
+          ) {
+            setError("Không tạo được gợi ý. Thử nói lại câu đó.");
+          }
+        } catch (e) {
+          if (gen === assistGenRef.current && !suggestionLockedRef.current) {
+            setError(e instanceof Error ? e.message : "Processing failed");
+          }
+        }
+
+        // If newer teacher text arrived while we were assisting, loop again.
+        if (!pendingAssistTextRef.current || suggestionLockedRef.current) {
+          setStatus((s) => (s === "waiting" ? s : "idle"));
+          break;
         }
       }
-
-      if (!gotAny) {
-        throw new Error("Không tạo được gợi ý. Thử nói lại câu đó.");
+    } finally {
+      assistBusyRef.current = false;
+      if (pendingAssistTextRef.current && !suggestionLockedRef.current) {
+        void runAssistLoop();
+      } else if (!suggestionLockedRef.current) {
+        scheduleLockAfterIdle();
       }
+    }
+  }, [learningLanguage, scheduleLockAfterIdle]);
 
-      setError(null);
-      setStatus("idle");
+  const requestAssistForCurrentTurn = useCallback(() => {
+    if (suggestionLockedRef.current) return;
+    const fullTurn = currentTeacherTurnText();
+    if (fullTurn.length < 2) return;
+
+    // Always assist on the full accumulated turn; coalesce while in flight.
+    pendingAssistTextRef.current = fullTurn;
+    // Invalidate in-flight result so an older partial turn cannot overwrite a newer one.
+    assistGenRef.current += 1;
+    clearLockTimer();
+    void runAssistLoop();
+  }, [clearLockTimer, currentTeacherTurnText, runAssistLoop]);
+
+  const addToTeacherTurn = useCallback(
+    (text: string) => {
+      const clean = sanitizeCaption(text);
+      if (clean.length < 2) return;
+      if (isShortFiller(clean)) return;
+      const last = teacherTurnPartsRef.current.at(-1);
+      if (last) {
+        const merged = stitchTranscript(last, clean);
+        if (merged === last && isNearDuplicate(last, clean)) return;
+        teacherTurnPartsRef.current = [...teacherTurnPartsRef.current.slice(0, -1), merged];
+      } else {
+        teacherTurnPartsRef.current = [clean];
+      }
+      requestAssistForCurrentTurn();
     },
-    [learningLanguage],
+    [requestAssistForCurrentTurn],
   );
 
   const processQueue = useCallback(async () => {
-    if (busyRef.current) return;
-
-    const nextText = pendingTextQueueRef.current.shift();
-    if (nextText) {
-      busyRef.current = true;
-      try {
-        await runAssist(nextText);
-      } catch (e) {
-        setError(e instanceof Error ? e.message : "Processing failed");
-        setStatus("idle");
-      } finally {
-        busyRef.current = false;
-        if (pendingTextQueueRef.current.length > 0 || pendingBlobRef.current) {
-          void processQueue();
-        }
-      }
-      return;
-    }
+    if (whisperBusyRef.current) return;
 
     const next = pendingBlobRef.current;
     if (!next) return;
     pendingBlobRef.current = null;
 
-    busyRef.current = true;
+    whisperBusyRef.current = true;
     setError(null);
 
     try {
@@ -225,11 +376,6 @@ export function useConversationAssist(learningLanguage: LearningLanguage) {
       if (wait > 0) {
         setStatus("waiting");
         await sleep(wait);
-      }
-
-      if (Date.now() - lastHeardAtRef.current < 1200 && utterancesRef.current.length > 0) {
-        setStatus("idle");
-        return;
       }
 
       let text = "";
@@ -258,12 +404,9 @@ export function useConversationAssist(learningLanguage: LearningLanguage) {
         break;
       }
 
-      if (text) {
-        if (appendTeacherUtterance(text)) {
-          await runAssist(text);
-        } else {
-          setStatus("idle");
-        }
+      if (text && appendTeacherUtterance(text)) {
+        if (!suggestionLockedRef.current) addToTeacherTurn(text);
+        setStatus("idle");
       } else {
         setStatus("idle");
       }
@@ -271,36 +414,83 @@ export function useConversationAssist(learningLanguage: LearningLanguage) {
       setError(e instanceof Error ? e.message : "Processing failed");
       setStatus("idle");
     } finally {
-      busyRef.current = false;
-      if (pendingTextQueueRef.current.length > 0 || pendingBlobRef.current) {
-        void processQueue();
-      }
+      whisperBusyRef.current = false;
+      if (pendingBlobRef.current) void processQueue();
     }
-  }, [appendTeacherUtterance, learningLanguage, runAssist]);
+  }, [addToTeacherTurn, appendTeacherUtterance, learningLanguage]);
 
   const ingestTeacherText = useCallback(
     (text: string) => {
-      const clean = text.trim();
+      const clean = sanitizeCaption(text);
       if (clean.length < 2) return;
       lastHeardAtRef.current = Date.now();
-      setPartialText("");
-      // Keep every final line in the feed; assist runs from a real queue (no overwrite).
+      lastTeacherVoiceAtRef.current = Date.now();
+      setTeacherPartial("");
       if (!appendTeacherUtterance(clean)) return;
-      pendingTextQueueRef.current.push(clean);
-      void processQueue();
+      if (suggestionLockedRef.current) return;
+      addToTeacherTurn(clean);
     },
-    [appendTeacherUtterance, processQueue],
+    [addToTeacherTurn, appendTeacherUtterance],
   );
 
-  const setLivePartial = useCallback((text: string) => {
-    setPartialText(text);
-    if (text) {
+  const ingestStudentText = useCallback(
+    (text: string) => {
+      const clean = text.trim();
+      if (clean.length < 2) return;
+
+      if (Date.now() - lastTeacherVoiceAtRef.current < 700) {
+        setStudentPartial("");
+        return;
+      }
+
+      const recentTeacher = utterancesRef.current
+        .filter((u) => u.role === "teacher")
+        .slice(-3);
+      if (recentTeacher.some((u) => isNearDuplicate(u.sourceText, clean))) {
+        setStudentPartial("");
+        return;
+      }
+
       lastHeardAtRef.current = Date.now();
-      setStatus((s) =>
-        s === "assisting" || s === "waiting" || s === "transcribing" ? s : "listening",
-      );
-    }
-  }, []);
+      setStudentPartial("");
+      if (!appendUtterance(clean, "you")) return;
+      resetTeacherTurn();
+      setLocked(false);
+      setStatus("idle");
+    },
+    [appendUtterance, resetTeacherTurn, setLocked],
+  );
+
+  const unlockSuggestions = useCallback(() => {
+    resetTeacherTurn();
+    setLocked(false);
+  }, [resetTeacherTurn, setLocked]);
+
+  const setLivePartial = useCallback(
+    (text: string, role: "teacher" | "you" = "teacher") => {
+      if (role === "you") {
+        if (Date.now() - lastTeacherVoiceAtRef.current < 500) {
+          setStudentPartial("");
+          return;
+        }
+        setStudentPartial(text);
+      } else {
+        setTeacherPartial(text);
+        if (text) {
+          lastTeacherVoiceAtRef.current = Date.now();
+          // Teacher still talking → push lock further out (assist already continuous).
+          if (!suggestionLockedRef.current) scheduleLockAfterIdle();
+        }
+      }
+      if (text) {
+        lastHeardAtRef.current = Date.now();
+        setStatus((s) =>
+          s === "assisting" || s === "waiting" || s === "transcribing" ? s : "listening",
+        );
+      }
+    },
+    [scheduleLockAfterIdle],
+  );
 
   const enqueueAudio = useCallback(
     (blob: Blob, mimeType: string) => {
@@ -312,14 +502,16 @@ export function useConversationAssist(learningLanguage: LearningLanguage) {
 
   const clearSession = useCallback(() => {
     pendingBlobRef.current = null;
-    pendingTextQueueRef.current = [];
+    resetTeacherTurn();
     setUtterances([]);
     utterancesRef.current = [];
     setSuggestions([]);
-    setPartialText("");
+    setTeacherPartial("");
+    setStudentPartial("");
+    setLocked(false);
     setError(null);
     setStatus("idle");
-  }, []);
+  }, [resetTeacherTurn, setLocked]);
 
   const latestTeacher = utterances.filter((u) => u.role === "teacher").at(-1) ?? null;
 
@@ -327,12 +519,17 @@ export function useConversationAssist(learningLanguage: LearningLanguage) {
     utterances,
     suggestions,
     latestTeacher,
-    partialText,
+    teacherPartial,
+    studentPartial,
+    suggestionLocked,
     status,
     error,
     enqueueAudio,
     ingestTeacherText,
+    ingestStudentText,
+    unlockSuggestions,
     setLivePartial,
+    noteTeacherLevel,
     clearSession,
     setError,
   };

@@ -1,0 +1,15 @@
+{
+  "projects": {
+    "default": "talklive-7d188"
+  },
+  "targets": {
+    "talklive-7d188": {
+      "hosting": {
+        "talkxlive": [
+          "talkxlive"
+        ]
+      }
+    }
+  },
+  "etags": {}
+}

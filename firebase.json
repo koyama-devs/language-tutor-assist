@@ -1,0 +1,20 @@
+{
+  "firestore": {
+    "rules": "firestore.rules"
+  },
+  "hosting": {
+    "target": "talkxlive",
+    "source": ".",
+    "ignore": [
+      "firebase.json",
+      "**/.*",
+      "**/node_modules/**",
+      ".git/**",
+      ".next/**",
+      "README.md"
+    ],
+    "frameworksBackend": {
+      "region": "asia-northeast1"
+    }
+  }
+}

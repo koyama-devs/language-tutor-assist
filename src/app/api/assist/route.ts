@@ -26,9 +26,9 @@ function pickReply(item: Record<string, unknown>): string {
 }
 
 function minReplyChars(replyLang: "en" | "ja" | "vi"): number {
-  if (replyLang === "ja") return 40;
-  if (replyLang === "vi") return 50;
-  return 80;
+  if (replyLang === "ja") return 12;
+  if (replyLang === "vi") return 18;
+  return 24;
 }
 
 function languageFallback(replyLang: "en" | "ja" | "vi"): ReplySuggestion {
@@ -83,46 +83,36 @@ export async function POST(request: Request) {
 
     const completion = await openai.chat.completions.create({
       model: ASSIST_MODEL,
-      temperature: 0.4,
-      max_tokens: 700,
+      temperature: 0.25,
+      max_tokens: 280,
       response_format: { type: "json_object" },
       messages: [
         {
           role: "system",
           content: [
-            "You help a Vietnamese learner reply aloud to a tutor during a live lesson.",
-            "Return ONLY one high-quality suggestion as JSON:",
-            '{"suggestions":[{"tone":"natural","english":"...","vietnamese":"..."}]}',
+            "Live lesson copilot for a Vietnamese student. Be fast and precise.",
+            "Return ONLY JSON: {\"suggestions\":[{\"tone\":\"natural\",\"english\":\"...\",\"vietnamese\":\"...\"}]}",
             "",
-            `LANGUAGE LOCK (critical):`,
-            `- Detected teacher language / required reply language: ${replyLangName} (${replyLang}).`,
-            `- Field "english" MUST be entirely in ${replyLangName}.`,
-            `- If teacher spoke Japanese, write Japanese only (natural spoken です/ます unless teacher used casual).`,
-            `- If teacher spoke English, write English only.`,
-            `- NEVER mix English and Japanese in the reply body.`,
-            `- NEVER answer Japanese teacher speech in English, or English teacher speech in Japanese.`,
+            `Reply language MUST be ${replyLangName} in field "english". Never mix languages.`,
             "",
-            "Quality bar for the single reply:",
-            "- Directly and completely address what the teacher just said (question, prompt, or comment).",
-            "- Sound like a strong student speaking aloud: clear, coherent, natural.",
-            replyLang === "ja"
-              ? "- Japanese: 3–6 sentences, natural spoken Japanese, accurate grammar/particles/keigo level."
-              : "- English: 3–6 sentences (~60–120 words), natural spoken English with idea → reason → brief example.",
-            "- Prefer precision and correctness over length or fancy vocabulary.",
+            "Accuracy rules:",
+            "- Answer the teacher's actual question / prompt. Do not invent a generic essay.",
+            "- If they asked a yes/no or choice, answer that first, then 1 short reason.",
+            "- If they made a comment, react briefly then add one relevant point.",
+            "- Use the FULL teacher turn, not only the last sentence.",
+            "- Spoken student English/Japanese: 1–3 short sentences. No filler, no lecture.",
             "",
-            "vietnamese = short Vietnamese gloss (1–2 sentences) of the reply meaning. Not a word-for-word translation dump.",
-            "Output exactly 1 suggestion object in the array.",
+            "vietnamese = 1 short Vietnamese gloss of the reply (meaning only).",
+            "Exactly 1 suggestion.",
           ].join("\n"),
         },
         {
           role: "user",
           content: JSON.stringify({
             teacherJustSaid: teacherText,
-            recentTurns: recentContext.slice(-3),
-            mustReplyIn: replyLang,
-            mustReplyInName: replyLangName,
-            instruction:
-              `Reply in ${replyLangName} only. One excellent spoken answer.`,
+            recentTurns: recentContext.slice(-4),
+            mustReplyIn: replyLangName,
+            instruction: `One accurate spoken reply in ${replyLangName} to the full teacher turn.`,
           }),
         },
       ],
@@ -145,8 +135,10 @@ export async function POST(request: Request) {
         vietnamese: String(s.vietnamese ?? s.vi ?? "").trim(),
         tone: "natural" as const,
       }))
-      .filter((s) => s.english.length >= minChars)
-      .filter((s) => matchesReplyLanguage(s.english, replyLang));
+      .filter((s) => s.english.length >= minChars);
+
+    const langOk = suggestions.filter((s) => matchesReplyLanguage(s.english, replyLang));
+    if (langOk.length > 0) suggestions = langOk;
 
     if (suggestions.length === 0) {
       suggestions = [languageFallback(replyLang)];

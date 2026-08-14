@@ -13,8 +13,8 @@ export function getOpenAI() {
   return new OpenAI({ apiKey });
 }
 
-// Faster than whisper-1 for short lesson chunks (backoff on 429 still applies)
+// Higher-quality default for lesson chunks; override with OPENAI_TRANSCRIBE_MODEL if needed.
 export const TRANSCRIBE_MODEL =
-  process.env.OPENAI_TRANSCRIBE_MODEL ?? "gpt-4o-mini-transcribe";
+  process.env.OPENAI_TRANSCRIBE_MODEL ?? "gpt-4o-transcribe";
 
 export const ASSIST_MODEL = process.env.OPENAI_ASSIST_MODEL ?? "gpt-4o-mini";

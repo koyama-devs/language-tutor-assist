@@ -15,9 +15,88 @@ export function isNearDuplicate(a: string, b: string): boolean {
   if (na.includes(nb) || nb.includes(na)) {
     const shorter = Math.min(na.length, nb.length);
     const longer = Math.max(na.length, nb.length);
-    return shorter >= 12 && shorter / longer >= 0.72;
+    return shorter >= 12 && shorter / longer >= 0.85;
   }
   return false;
+}
+
+/** Join consecutive captions the way Meet does (extend / overlap-stitch). */
+export function stitchTranscript(prev: string, next: string): string {
+  const a = prev.trim();
+  const b = next.trim();
+  if (!a) return b;
+  if (!b) return a;
+
+  const na = normalizeText(a);
+  const nb = normalizeText(b);
+  if (na === nb) return a;
+  if (isRepeatHallucination(b) && !isRepeatHallucination(a)) return a;
+  if (nb.includes(na) && b.length >= a.length && !isRepeatHallucination(b)) return b;
+  if (na.includes(nb)) return a;
+
+  // Don't glue the same short filler (はい はい はい…).
+  const aTail = a.split(/\s+/).at(-1) ?? "";
+  if (normalizeText(aTail) === nb && nb.length <= 8) return a;
+
+  const aWords = a.split(/\s+/);
+  const bWords = b.split(/\s+/);
+  const max = Math.min(aWords.length, bWords.length, 12);
+  for (let i = max; i >= 2; i--) {
+    if (
+      normalizeText(aWords.slice(-i).join(" ")) ===
+      normalizeText(bWords.slice(0, i).join(" "))
+    ) {
+      return [...aWords, ...bWords.slice(i)].join(" ");
+    }
+  }
+  return `${a} ${b}`;
+}
+
+/** Collapse "はい はい はい" / "はいはいはい" into one token. */
+export function collapseRepeatLoops(text: string): string {
+  let t = text.trim().replace(/\s+/g, " ");
+  t = t.replace(/([\p{L}\p{N}]{1,12})(?:\s+\1){2,}/gu, "$1");
+  t = t.replace(/(.{1,8})\1{2,}/gu, "$1");
+  return t.trim();
+}
+
+/** Silence/noise STT loops (はいはい…, yeah yeah yeah). */
+export function isRepeatHallucination(text: string): boolean {
+  const t = text.trim();
+  if (!t) return true;
+  const packed = t.replace(/\s+/g, "");
+  if (packed.length >= 6 && /^(.{1,8})\1{2,}$/u.test(packed)) return true;
+
+  const parts = t.split(/[\s、。,.!?]+/).filter(Boolean);
+  if (parts.length >= 4) {
+    const first = normalizeText(parts[0]!);
+    if (first && parts.every((p) => normalizeText(p) === first)) return true;
+    const counts = new Map<string, number>();
+    for (const p of parts) {
+      const k = normalizeText(p);
+      counts.set(k, (counts.get(k) ?? 0) + 1);
+    }
+    const top = Math.max(...counts.values());
+    if (top >= 4 && top / parts.length >= 0.7) return true;
+  }
+
+  const collapsed = collapseRepeatLoops(t);
+  return collapsed.length >= 2 && t.length >= Math.max(12, collapsed.length * 4);
+}
+
+export function sanitizeCaption(text: string): string {
+  const t = text.trim();
+  if (t.length < 2) return "";
+  if (isRepeatHallucination(t)) return "";
+  return collapseRepeatLoops(t);
+}
+
+const FILLER_RE =
+  /^(はい+|うん+|ええ+|ああ+|あー+|hai+|yeah+|yes+|yep+|uh+|um+|hmm+|ok+|okay+)$/i;
+
+export function isShortFiller(text: string): boolean {
+  const t = normalizeText(collapseRepeatLoops(text)).replace(/\s+/g, "");
+  return t.length > 0 && t.length <= 8 && FILLER_RE.test(t);
 }
 
 export function hasHangul(text: string): boolean {
@@ -103,6 +182,7 @@ export function isPlausibleTranscript(
   ];
   const lower = t.toLowerCase();
   if (junk.some((j) => lower.includes(j))) return false;
+  if (isRepeatHallucination(t)) return false;
 
   if (learningLanguage === "auto") {
     if (hasHangul(t) && !hasKanaOrKanji(t) && !/[a-zA-ZÀ-ỹ]/.test(t)) return false;

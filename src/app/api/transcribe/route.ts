@@ -1,7 +1,7 @@
-import { NextResponse } from "next/server";
 import { getOpenAI, TRANSCRIBE_MODEL } from "@/lib/openai";
 import { isPlausibleTranscript } from "@/lib/text";
 import type { LearningLanguage } from "@/lib/types";
+import { NextResponse } from "next/server";
 
 export const runtime = "nodejs";
 
@@ -24,10 +24,10 @@ export async function POST(request: Request) {
     const openai = getOpenAI();
     const prompt =
       learningLanguage === "ja"
-        ? "教師の発話を書き起こす。"
+        ? "日本語レッスン。先生の発話を一字一句正確に書き起こす。翻訳しない。漢字とかなを正しく。"
         : learningLanguage === "en"
-          ? "Transcribe the teacher's speech."
-          : "Transcribe the spoken lesson. Auto-detect English, Japanese, or Vietnamese.";
+          ? "English tutoring lesson. Transcribe the teacher's speech verbatim. Do not translate. Keep punctuation natural."
+          : "Language lesson audio. Transcribe in the spoken language only (English, Japanese, or Vietnamese). Do not translate or mix languages.";
 
     const useLegacyWhisper = TRANSCRIBE_MODEL === "whisper-1";
 
